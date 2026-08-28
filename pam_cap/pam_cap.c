@@ -33,6 +33,10 @@
 #define CAP_FILE_BUFFER_SIZE    4096
 #define CAP_FILE_DELIMITERS     " \t\n"
 
+#define CAP_FILE_EOF            0
+#define CAP_FILE_LINE           1
+#define CAP_FILE_INVALID       -1
+
 /*
  * pam_cap_s is used to summarize argument values in a parsed form.
  */
@@ -87,6 +91,43 @@ static int load_groups(const char *user, char ***groups, int *groups_n) {
     return 0;
 }
 
+/*
+ * Read one complete configuration record without allowing fragments of
+ * oversized or binary input to become independent capability rules.
+ */
+static int read_capability_line(FILE *cap_file, char *buffer, size_t size)
+{
+    size_t used = 0;
+    int c, invalid = 0;
+
+    while ((c = fgetc(cap_file)) != EOF) {
+	if (c == '\n') {
+	    break;
+	}
+	if (c == '\r') {
+	    c = fgetc(cap_file);
+	    if (c != '\n' && c != EOF && ungetc(c, cap_file) == EOF) {
+		invalid = 1;
+	    }
+	    break;
+	}
+	if (c == '\0' || used + 1 >= size) {
+	    invalid = 1;
+	    continue;
+	}
+	buffer[used++] = c;
+    }
+    buffer[used] = '\0';
+
+    if (c == EOF && ferror(cap_file)) {
+	return CAP_FILE_INVALID;
+    }
+    if (c == EOF && used == 0 && !invalid) {
+	return CAP_FILE_EOF;
+    }
+    return invalid ? CAP_FILE_INVALID:CAP_FILE_LINE;
+}
+
 /* obtain the desired IAB capabilities for the current user */
 
 static char *read_capabilities_for_user(const char *user, const char *source)
@@ -129,21 +170,32 @@ static char *read_capabilities_for_user(const char *user, const char *source)
 	}
     }
 
-    int found_one = 0;
+    int found_one = 0, line_status;
     while (!found_one &&
-	   (line = fgets(buffer, CAP_FILE_BUFFER_SIZE, cap_file))) {
+	   (line_status = read_capability_line(cap_file, buffer,
+					      sizeof(buffer))) != CAP_FILE_EOF) {
 	const char *cap_text;
+	line = buffer;
 
 	char *next = NULL;
 	cap_text = strtok_r(line, CAP_FILE_DELIMITERS, &next);
 
 	if (cap_text == NULL) {
 	    D(("empty line"));
+	    if (line_status == CAP_FILE_INVALID) {
+		cap_string = strdup("none");
+		break;
+	    }
 	    continue;
 	}
 	if (*cap_text == '#') {
 	    D(("comment line"));
 	    continue;
+	}
+	if (line_status == CAP_FILE_INVALID) {
+	    D(("invalid configuration line - using restrictive fallback"));
+	    cap_string = strdup("none");
+	    break;
 	}
 
 	/*
@@ -195,7 +247,7 @@ close_out_file:
     fclose(cap_file);
 
 defer:
-    memset(buffer, 0, CAP_FILE_BUFFER_SIZE);
+    memset(buffer, 0, sizeof(buffer));
 
     int i;
     for (i = 0; i < groups_n; i++) {

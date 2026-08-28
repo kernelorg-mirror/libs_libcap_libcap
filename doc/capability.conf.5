@@ -32,6 +32,12 @@ asterisk "\fB*\fR" can be used to denote all users\.
 The parsing of the file chooses the first line that applies to the
 authenticating user, and attempts to apply that and only that\.
 .P
+Lines may be terminated by LF, CRLF or CR\. Non-comment records longer
+than 4095 bytes, or records containing a NUL byte, are treated as
+\fBnone\fR so that malformed input cannot be reinterpreted as additional
+capability rules\. Such records that are recognizable as comments remain
+comments and are ignored\.
+.P
 Examples of valid syntax are:
 .IP "" 4
 .nf

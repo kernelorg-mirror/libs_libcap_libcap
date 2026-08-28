@@ -227,6 +227,114 @@ static int test_arg_parsing(void) {
     return 0;
 }
 
+static int test_config(const void *contents, size_t length,
+		       const char *want, const char *label) {
+    char filename[] = "./config-test.XXXXXX";
+    char *iab_text = NULL;
+    FILE *config;
+    int fd, status = 1;
+
+    fd = mkstemp(filename);
+    if (fd < 0) {
+	perror("mkstemp");
+	return 1;
+    }
+    config = fdopen(fd, "w");
+    if (config == NULL) {
+	perror("fdopen");
+	close(fd);
+	goto done;
+    }
+
+    if (fwrite(contents, 1, length, config) != length) {
+	goto write_error;
+    }
+    if (fclose(config) != 0) {
+	config = NULL;
+	perror("fclose");
+	goto done;
+    }
+    config = NULL;
+
+    iab_text = read_capabilities_for_user("alpha", filename);
+    if (iab_text == NULL || strcmp(iab_text, want) != 0) {
+	printf("%s parsing error: got=%s, want=%s\n", label,
+	       iab_text == NULL ? "<null>" : iab_text, want);
+	goto done;
+    }
+    status = 0;
+    goto done;
+
+write_error:
+    perror("writing capability.conf test");
+    fclose(config);
+    config = NULL;
+
+done:
+    free(iab_text);
+    if (unlink(filename) != 0) {
+	perror("unlink");
+	status = 1;
+    }
+    return status;
+}
+
+/* Verify record framing and binary-input failure behavior. */
+static int test_config_lines(void) {
+    static const char long_tail[] =
+	"^cap_setuid alpha\ncap_chown alpha\r\n";
+    static const char bare_cr[] =
+	"^cap_setuid nobody\rnone alpha\r";
+    static const char embedded_nul[] =
+	"none nobody\0 alpha\n^cap_setuid alpha\n";
+    static const char no_newline[] = "cap_chown alpha";
+    static const char oversized_tail[] =
+	"\n^cap_setuid alpha\n";
+    char *contents;
+    size_t length, prefix;
+    int status;
+
+    prefix = 4095;
+    length = prefix + sizeof(long_tail) - 1;
+    contents = malloc(length);
+    if (contents == NULL) {
+	return 1;
+    }
+    contents[0] = '#';
+    memset(contents + 1, 'X', prefix - 1);
+    memcpy(contents + prefix, long_tail, sizeof(long_tail) - 1);
+    status = test_config(contents, length, "cap_chown", "long comment");
+    free(contents);
+    if (status) {
+	return status;
+    }
+
+    if (test_config(bare_cr, sizeof(bare_cr) - 1, "none", "bare CR")) {
+	return 1;
+    }
+    if (test_config(embedded_nul, sizeof(embedded_nul) - 1,
+		    "none", "embedded NUL")) {
+	return 1;
+    }
+    if (test_config(no_newline, sizeof(no_newline) - 1,
+		    "cap_chown", "final line without newline")) {
+	return 1;
+    }
+
+    prefix = 4096;
+    length = prefix + sizeof(oversized_tail) - 1;
+    contents = malloc(length);
+    if (contents == NULL) {
+	return 1;
+    }
+    memset(contents, 'X', prefix);
+    memcpy(contents, "cap_chown ", sizeof("cap_chown ") - 1);
+    memcpy(contents + prefix, oversized_tail, sizeof(oversized_tail) - 1);
+    status = test_config(contents, length, "none", "oversized rule");
+    free(contents);
+    return status;
+}
+
 /*
  * args: user a b i config-args...
  */
@@ -250,6 +358,9 @@ int main(int argc, char *argv[]) {
 	printf("./incapable.conf should grant no capabilities: got=%s\n",
 	       iab_text);
 	free(iab_text);
+	exit(1);
+    }
+    if (test_config_lines()) {
 	exit(1);
     }
 
